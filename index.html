@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BLE Watch Connector</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --card: #1e293b;
+    --accent: #38bdf8;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --good: #4ade80;
+    --bad: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 16px;
+    max-width: 640px;
+    margin: 0 auto;
+  }
+  h1 { font-size: 20px; margin-bottom: 4px; }
+  p.sub { color: var(--muted); font-size: 14px; margin-top: 0; }
+  button {
+    background: var(--accent);
+    color: #0f172a;
+    border: none;
+    padding: 12px 20px;
+    border-radius: 10px;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+    width: 100%;
+    margin: 8px 0;
+  }
+  button:disabled { opacity: 0.5; }
+  .card {
+    background: var(--card);
+    border-radius: 12px;
+    padding: 14px;
+    margin: 10px 0;
+  }
+  .status { font-size: 14px; }
+  .status.good { color: var(--good); }
+  .status.bad { color: var(--bad); }
+  .svc-title { font-weight: 600; font-size: 14px; color: var(--accent); }
+  .char-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 8px 0;
+    border-top: 1px solid #334155;
+    font-size: 13px;
+  }
+  .char-uuid { color: var(--muted); word-break: break-all; flex: 1; margin-right: 8px; }
+  .char-props { color: var(--muted); font-size: 11px; }
+  .char-value { color: var(--good); font-family: monospace; }
+  .mini-btn {
+    background: #334155;
+    color: var(--text);
+    border: none;
+    padding: 6px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    width: auto;
+    margin: 0 0 0 8px;
+  }
+  #log {
+    font-family: monospace;
+    font-size: 12px;
+    color: var(--muted);
+    white-space: pre-wrap;
+    max-height: 150px;
+    overflow-y: auto;
+    background: #000;
+    padding: 10px;
+    border-radius: 8px;
+    margin-top: 10px;
+  }
+</style>
+</head>
+<body>
+
+<h1>⌚ BLE Watch Connector</h1>
+<p class="sub">Connects directly via Web Bluetooth — no vendor app needed.</p>
+
+<div class="card">
+  <button id="connectBtn">Scan &amp; Connect</button>
+  <div id="statusLine" class="status">Not connected.</div>
+</div>
+
+<div id="services"></div>
+
+<div id="log"></div>
+
+<script>
+let device, server;
+const logEl = document.getElementById('log');
+const statusEl = document.getElementById('statusLine');
+const servicesEl = document.getElementById('services');
+
+function log(msg) {
+  const time = new Date().toLocaleTimeString();
+  logEl.textContent += `[${time}] ${msg}\n`;
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+function setStatus(msg, ok) {
+  statusEl.textContent = msg;
+  statusEl.className = 'status ' + (ok ? 'good' : 'bad');
+}
+
+// Known standard 16-bit service/characteristic names for friendlier display
+const KNOWN_SERVICES = {
+  '0000180f-0000-1000-8000-00805f9b34fb': 'Battery Service',
+  '0000180d-0000-1000-8000-00805f9b34fb': 'Heart Rate',
+  '0000180a-0000-1000-8000-00805f9b34fb': 'Device Information',
+  '00001800-0000-1000-8000-00805f9b34fb': 'Generic Access',
+  '00001801-0000-1000-8000-00805f9b34fb': 'Generic Attribute',
+};
+const KNOWN_CHARS = {
+  '00002a19-0000-1000-8000-00805f9b34fb': 'Battery Level',
+  '00002a37-0000-1000-8000-00805f9b34fb': 'Heart Rate Measurement',
+  '00002a29-0000-1000-8000-00805f9b34fb': 'Manufacturer Name',
+  '00002a24-0000-1000-8000-00805f9b34fb': 'Model Number',
+  '00002a26-0000-1000-8000-00805f9b34fb': 'Firmware Revision',
+};
+
+document.getElementById('connectBtn').addEventListener('click', async () => {
+  if (!navigator.bluetooth) {
+    setStatus('Web Bluetooth not supported in this browser. Use Chrome for Android.', false);
+    return;
+  }
+  try {
+    log('Requesting device (this opens the browser device picker)...');
+    device = await navigator.bluetooth.requestDevice({
+      acceptAllDevices: true,
+      optionalServices: [
+        'battery_service', 'heart_rate', 'device_information',
+        'generic_access', 'generic_attribute'
+      ]
+    });
+    log(`Selected: ${device.name || '(unnamed device)'}`);
+
+    device.addEventListener('gattserverdisconnected', () => {
+      setStatus('Disconnected.', false);
+      log('Device disconnected.');
+    });
+
+    setStatus('Connecting...', true);
+    server = await device.gatt.connect();
+    setStatus(`Connected to ${device.name || 'device'}`, true);
+    log('GATT server connected. Discovering services...');
+
+    servicesEl.innerHTML = '';
+    const services = await server.getPrimaryServices();
+    log(`Found ${services.length} service(s).`);
+
+    for (const service of services) {
+      const uuid = service.uuid;
+      const friendlyName = KNOWN_SERVICES[uuid] || 'Custom / Proprietary Service';
+      const card = document.createElement('div');
+      card.className = 'card';
+      card.innerHTML = `<div class="svc-title">${friendlyName}</div><div class="char-uuid">${uuid}</div>`;
+      servicesEl.appendChild(card);
+
+      try {
+        const chars = await service.getCharacteristics();
+        for (const char of chars) {
+          const cUuid = char.uuid;
+          const cName = KNOWN_CHARS[cUuid] || 'Custom characteristic';
+          const props = Object.entries(char.properties)
+            .filter(([k, v]) => v)
+            .map(([k]) => k)
+            .join(', ');
+
+          const row = document.createElement('div');
+          row.className = 'char-row';
+          row.innerHTML = `
+            <div>
+              <div>${cName}</div>
+              <div class="char-uuid">${cUuid}</div>
+              <div class="char-props">${props}</div>
+            </div>
+            <span class="char-value" id="val-${cUuid}"></span>
+          `;
+          if (char.properties.read) {
+            const btn = document.createElement('button');
+            btn.className = 'mini-btn';
+            btn.textContent = 'Read';
+            btn.onclick = async () => {
+              try {
+                const value = await char.readValue();
+                const bytes = [...new Uint8Array(value.buffer)];
+                document.getElementById(`val-${cUuid}`).textContent = bytes.join(',');
+                log(`Read ${cName}: [${bytes.join(',')}]`);
+              } catch (e) {
+                log(`Read failed for ${cName}: ${e.message}`);
+              }
+            };
+            row.appendChild(btn);
+          }
+          card.appendChild(row);
+        }
+      } catch (e) {
+        log(`Could not read characteristics for ${friendlyName}: ${e.message}`);
+      }
+    }
+  } catch (err) {
+    setStatus('Error: ' + err.message, false);
+    log('Error: ' + err.message);
+  }
+});
+</script>
+
+</body>
+</html>
